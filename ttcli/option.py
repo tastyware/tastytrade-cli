@@ -1006,10 +1006,10 @@ async def chain(
                     )
                 if show_volume:
                     _trades = tg.start_soon(listen_events, dxfeeds, Trade, streamer)
-            greeks_dict = _greeks.return_value
-            quote_dict = _quotes.return_value
-            summary_dict = _summaries.return_value if show_oi else {}
-            trade_dict = _trades.return_value if show_volume else {}
+            greeks_dict = _greeks.return_value  # type: ignore
+            quote_dict = _quotes.return_value  # type: ignore
+            summary_dict = _summaries.return_value if show_oi else {}  # type: ignore
+            trade_dict = _trades.return_value if show_volume else {}  # type: ignore
 
     for i, strike in enumerate(all_strikes):
         put = quote_dict[strike.put_streamer_symbol]
