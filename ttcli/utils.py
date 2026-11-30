@@ -35,10 +35,6 @@ def print_warning(msg: str):
     rich_print(f"[light_coral]Warning: {msg}[/light_coral]")
 
 
-def decimalify(val: str) -> Decimal:
-    return Decimal(val)
-
-
 def is_monthly(day: date) -> bool:
     return day.weekday() == 4 and 15 <= day.day <= 21
 

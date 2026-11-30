@@ -12,13 +12,12 @@ from tastytrade.order import (
     OrderType,
 )
 from tastytrade.utils import TastytradeError
-from typer import Argument, Option
+from typer import Option
 
 from ttcli.utils import (
     AsyncTyper,
     RenewableSession,
     conditional_color,
-    decimalify,
     get_confirmation,
     print_error,
     print_warning,
@@ -129,9 +128,7 @@ async def stock(
 
 
 @trade.command(help="Buy cryptocurrency.", no_args_is_help=True)
-async def crypto(
-    symbol: str, quantity: Annotated[Decimal, Argument(parser=decimalify)]
-):
+async def crypto(symbol: str, quantity: Decimal):
     sesh = await RenewableSession()
     symbol = symbol.upper()
     if "USD" not in symbol:

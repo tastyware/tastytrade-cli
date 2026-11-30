@@ -35,7 +35,6 @@ from ttcli.utils import (
     AsyncTyper,
     RenewableSession,
     conditional_color,
-    decimalify,
     gather,
     get_confirmation,
     is_monthly,
@@ -136,7 +135,6 @@ async def call(
             "--strike",
             "-s",
             help="The chosen strike for the option.",
-            parser=decimalify,
         ),
     ] = None,
     width: Annotated[
@@ -369,7 +367,6 @@ async def put(
             "--strike",
             "-s",
             help="The chosen strike for the option.",
-            parser=decimalify,
         ),
     ] = None,
     width: Annotated[
@@ -601,7 +598,6 @@ async def strangle(
             "--call",
             "-c",
             help="The chosen strike for the call option.",
-            parser=decimalify,
         ),
     ] = None,
     put: Annotated[
@@ -610,7 +606,6 @@ async def strangle(
             "--put",
             "-p",
             help="The chosen strike for the put option.",
-            parser=decimalify,
         ),
     ] = None,
     width: Annotated[

@@ -453,11 +453,11 @@ async def positions(
 @portfolio.command(help="View your previous positions.")
 async def history(
     start_date: Annotated[
-        datetime | None,
+        date | None,
         Option("--start", help="The start date for the search date range."),
     ] = None,
     end_date: Annotated[
-        datetime | None, Option("--end", help="The end date for the search date range.")
+        date | None, Option("--end", help="The end date for the search date range.")
     ] = None,
     symbol: Annotated[
         str | None, Option("--symbol", "-s", help="Filter by underlying symbol.")
@@ -475,8 +475,8 @@ async def history(
         history = await acc.get_history(
             sesh,
             sort="Asc" if asc else "Desc",
-            start_date=start_date.date() if start_date else None,
-            end_date=end_date.date() if end_date else None,
+            start_date=start_date,
+            end_date=end_date,
             underlying_symbol=symbol if symbol and symbol[0] != "/" else None,
             futures_symbol=symbol if symbol and symbol[0] == "/" else None,
             instrument_type=type,
