@@ -1,22 +1,32 @@
+import asyncio
 from collections import defaultdict
+from collections.abc import Iterable
 from datetime import datetime
-from decimal import Decimal
+from decimal import ROUND_DOWN, Decimal, InvalidOperation
 from itertools import islice
-from typing import Annotated, Any, Iterable
+from typing import Annotated, Any
 
 from rich.console import Console
 from rich.table import Table
-from tastytrade.instruments import FutureMonthCode, FutureProduct
+from tastytrade.instruments import Equity, FutureMonthCode, FutureProduct
 from tastytrade.market_data import MarketData, get_market_data_by_type
 from tastytrade.metrics import MarketMetricInfo, get_market_metrics
-from tastytrade.order import InstrumentType
-from tastytrade.utils import today_in_new_york
+from tastytrade.order import InstrumentType, NotionalOrder, OrderAction
+from tastytrade.utils import TastytradeError, today_in_new_york
 from tastytrade.watchlists import PrivateWatchlist, PublicWatchlist
 from typer import Option
 from yaspin import yaspin
 
 from ttcli.portfolio import get_indicators
-from ttcli.utils import ZERO, AsyncTyper, RenewableSession, conditional_color, volfmt
+from ttcli.utils import (
+    ZERO,
+    AsyncTyper,
+    RenewableSession,
+    conditional_color,
+    get_confirmation,
+    print_error,
+    volfmt,
+)
 
 watchlist = AsyncTyper(
     help="Show prices and metrics for symbols in a watchlist.", no_args_is_help=True
@@ -37,6 +47,225 @@ def batched(iterable: Iterable[Any], n: int):
     it = iter(iterable)
     while batch := list(islice(it, n)):
         yield batch
+
+
+async def _get_index_market_data(
+    sesh: RenewableSession, symbols: list[str]
+) -> tuple[dict[str, MarketMetricInfo], dict[str, MarketData]]:
+    limiter = asyncio.Semaphore(2)
+
+    async def fetch_batch(batch: list[str]):
+        async with limiter:
+            return await asyncio.gather(
+                get_market_metrics(sesh, batch),
+                get_market_data_by_type(sesh, equities=batch),
+            )
+
+    results = await asyncio.gather(
+        *[fetch_batch(batch) for batch in batched(symbols, 100)]
+    )
+    metrics = {m.symbol: m for batch, _ in results for m in batch}
+    quotes = {q.symbol: q for _, batch in results for q in batch}
+    return metrics, quotes
+
+
+def _allocate_index_investment(
+    market_caps: dict[str, Decimal],
+    current_values: dict[str, Decimal],
+    amount: Decimal,
+) -> dict[str, Decimal]:
+    allocations = dict.fromkeys(market_caps, ZERO)
+    active = list(market_caps)
+    while active:
+        total_value = amount + sum((current_values[s] for s in active), ZERO)
+        total_cap = sum((market_caps[s] for s in active), ZERO)
+        underweight = [
+            s
+            for s in active
+            if total_value * market_caps[s] > current_values[s] * total_cap
+        ]
+        if len(underweight) == len(active):
+            for symbol in active:
+                allocations[symbol] = (
+                    (
+                        total_value * market_caps[symbol]
+                        - current_values[symbol] * total_cap
+                    )
+                    / total_cap
+                ).quantize(Decimal("0.01"), rounding=ROUND_DOWN)
+            break
+        # freeze overweight positions & redistribute among the rest
+        active = underweight
+    return allocations
+
+
+def _plan_index_purchases(
+    allocations: dict[str, Decimal], prices: dict[str, Decimal]
+) -> tuple[dict[str, Decimal], dict[str, Decimal]]:
+    purchases: dict[str, Decimal] = {}
+    shares: dict[str, Decimal] = {}
+    for symbol, allocation in allocations.items():
+        price = prices[symbol]
+        if price < Decimal(5):
+            shares[symbol] = (allocation / price).to_integral_value(rounding=ROUND_DOWN)
+            purchases[symbol] = shares[symbol] * price
+        else:
+            purchases[symbol] = allocation if allocation >= Decimal(5) else ZERO
+            shares[symbol] = purchases[symbol] / price
+    return purchases, shares
+
+
+@watchlist.command(
+    help="Preview and dry-run cap-weighted equity orders for a private watchlist.",
+    no_args_is_help=True,
+)
+async def index(name: str):
+    sesh = await RenewableSession()
+    acc = sesh.get_account()
+    with yaspin(color="green", text="Fetching watchlist and account..."):
+        wl, balances, positions = await asyncio.gather(
+            PrivateWatchlist.get(sesh, name),
+            acc.get_balances(sesh),
+            acc.get_positions(sesh),
+        )
+    entries = wl.watchlist_entries
+    if not entries:
+        print_error("Watchlist is empty.")
+        return
+    if any(e["instrument-type"] != InstrumentType.EQUITY for e in entries):
+        print_error("Only equities are currently supported!")
+        return
+    symbols = sorted({e["symbol"] for e in entries})
+    quantities: dict[str, Decimal] = defaultdict(lambda: ZERO)
+    # calculate existing quantities for symbols
+    for position in positions:
+        if position.instrument_type != InstrumentType.EQUITY:
+            continue
+        if position.symbol not in symbols:
+            continue
+        if position.quantity_direction == "Short" and position.quantity:
+            print_error(
+                f"Short position in {position.symbol}, can't weight this basket!"
+            )
+            return
+        quantities[position.symbol] += position.quantity
+    with yaspin(color="green", text="Fetching market metrics..."):
+        metrics, quotes = await _get_index_market_data(sesh, symbols)
+    prices = {
+        symbol: quote.mark or quote.last or ZERO for symbol, quote in quotes.items()
+    }
+    invalid = [
+        symbol
+        for symbol in symbols
+        if symbol not in metrics
+        or not metrics[symbol].market_cap.is_finite()
+        or metrics[symbol].market_cap <= ZERO
+        or not prices.get(symbol, ZERO).is_finite()
+        or prices.get(symbol, ZERO) <= ZERO
+    ]
+    if invalid:
+        print_error(
+            "Missing/invalid market cap or quote for symbols: " + ", ".join(invalid)
+        )
+        return
+    # default to entire cash balance
+    cash = balances.cash_balance
+    console = Console()
+    raw = input(f"Amount to invest (default ${cash:.2f}): ").strip()
+    try:
+        amount = Decimal(raw) if raw else cash
+    except InvalidOperation:
+        print_error("Invalid dollar amount!")
+        return
+    if not amount.is_finite() or amount <= ZERO:
+        print_error("Invalid dollar amount!")
+        return
+    if amount > balances.equity_buying_power:
+        print_error("Not enough buying power for investment!")
+        return
+    # calculate [weighted] market caps
+    market_caps = {s: metrics[s].market_cap for s in symbols}
+    current_values = {s: quantities[s] * prices[s] for s in symbols}
+    allocations = _allocate_index_investment(market_caps, current_values, amount)
+    purchases, share_changes = _plan_index_purchases(allocations, prices)
+    total_cap = sum(market_caps.values(), ZERO)
+    current_total = sum(current_values.values(), ZERO)
+    invested = sum(purchases.values(), ZERO)
+    title = f"{wl.name} — planned investment"
+    table = Table(title=title, header_style="bold")
+    table.add_column("Symbol")
+    table.add_column("Target %", justify="right")
+    table.add_column("Buy", justify="right")
+    table.add_column("Δ Shares", justify="right")
+    for symbol in sorted(symbols, key=lambda s: purchases[s], reverse=True):
+        buy = purchases[symbol]
+        target = f"{market_caps[symbol] / total_cap:.2%}"
+        # current weights within this watchlist before buys
+        current = current_values[symbol] * total_cap
+        desired = market_caps[symbol] * current_total
+        if current > desired:
+            target = f"[green]{target}[/green]"
+        elif current < desired or current_total == ZERO:
+            target = f"[red]{target}[/red]"
+        table.add_row(
+            symbol,
+            target,
+            f"${buy:.2f}",
+            f"{share_changes[symbol]:+.2f}",
+        )
+    console.print(table)
+    console.print(f"Existing equity: ${current_total:.2f}")
+    console.print(f"Planned investment: ${invested:.2f}")
+    if not invested:
+        print_error("No purchases meet the minimum order size of $5!")
+        return
+    if not get_confirmation("Validate orders? Y/n ", default=True):
+        return
+    buy_symbols = [s for s in symbols if purchases[s] > ZERO]
+    with yaspin(color="green", text="Fetching equities..."):
+        equity_batches = await asyncio.gather(
+            *[
+                Equity.get(sesh, batch, page_offset=None)
+                for batch in batched(buy_symbols, 100)
+            ]
+        )
+    equities = {equity.symbol: equity for batch in equity_batches for equity in batch}
+    if any(
+        invalid := e.symbol
+        for e in equities.values()
+        if not e.is_fractional_quantity_eligible
+    ):
+        print_error(f"Symbol {invalid} is not valid for fractional trades!")
+        return
+    limiter = asyncio.Semaphore(16)
+
+    async def place_order(symbol: str, dry_run: bool = True):
+        equity = equities[symbol]
+        leg = equity.build_leg(None, OrderAction.BUY_TO_OPEN)
+        order = NotionalOrder(legs=[leg], value=-purchases[symbol])
+        async with limiter:
+            try:
+                response = await acc.place_order(sesh, order, dry_run=dry_run)
+                return (
+                    response.fee_calculation.total_fees
+                    if response.fee_calculation
+                    else Decimal(0)
+                )
+            except TastytradeError as e:
+                print_error(
+                    f"Failed to invest ${abs(order.value):.2f} in {symbol}: {e}"
+                )
+                return Decimal(0)
+
+    with yaspin(color="green", text="Validating orders..."):
+        results = await asyncio.gather(*(place_order(s) for s in buy_symbols))
+    total_fees = sum(results)
+    console.print("Orders validated successfully.")
+    console.print(f"Estimated fees: ${total_fees:.2f}")
+    if not get_confirmation("Place orders? y/N ", default=False):
+        return
+    with yaspin(color="green", text="Placing orders..."):
+        await asyncio.gather(*(place_order(s, dry_run=False) for s in buy_symbols))
 
 
 @watchlist.command(help="Show prices and metrics for symbols in a public watchlist.")

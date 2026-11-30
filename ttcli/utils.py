@@ -4,11 +4,12 @@ import json
 import os
 import pickle
 from collections import defaultdict
+from collections.abc import Awaitable, Callable
 from configparser import ConfigParser
 from datetime import date
 from decimal import Decimal
 from functools import partial, wraps
-from typing import Any, Awaitable, Callable, Self, Type, TypeVar
+from typing import Any, Self, TypeVar
 
 from anyio import create_task_group, move_on_after
 from rich import print as rich_print
@@ -16,7 +17,7 @@ from tastytrade import Account, DXLinkStreamer, Session
 from tastytrade.instruments import TickSize
 from tastytrade.order import OrderAction
 from tastytrade.streamer import U
-from typer import Typer
+from typer import Exit, Typer
 
 from ttcli import CUSTOM_CONFIG_PATH, TOKEN_PATH, VERSION, logger
 
@@ -54,7 +55,7 @@ def get_confirmation(prompt: str, default: bool = True) -> bool:
 
 
 async def listen_events(
-    dxfeeds: list[str], event_class: Type[U], streamer: DXLinkStreamer
+    dxfeeds: list[str], event_class: type[U], streamer: DXLinkStreamer
 ) -> dict[str, U | None]:
     event_dict: dict[str, U | None] = defaultdict(lambda: None)
     await streamer.subscribe(event_class, dxfeeds)
@@ -171,34 +172,43 @@ class RenewableSession(Session):
         return self
 
     def get_account(self) -> Account:
-        if len(self.accounts) == 1:  # auto-select if there's only 1 option
-            return self.accounts[0]
+        excluded = {
+            n
+            for number in self.config.get(
+                "general", "exclude-accounts", fallback=""
+            ).split(",")
+            if (n := number.strip())
+        }
+        # Filter at selection time so config changes also apply to cached
+        # sessions, without removing accounts from explicit --all commands.
+        accounts = [a for a in self.accounts if a.account_number not in excluded]
+        if not accounts:
+            print_error("No accounts available for selection!")
+            raise Exit(code=1)
+        if len(accounts) == 1:  # auto-select if there's only 1 option
+            return accounts[0]
         account = self.config.get("general", "default-account", fallback=None)
         if account:
             try:
-                return next(a for a in self.accounts if a.account_number == account)
+                return next(a for a in accounts if a.account_number == account)
             except StopIteration:
-                print_warning(
-                    "Default account is set, but the account doesn't appear to exist!"
-                )
-        for i in range(len(self.accounts)):
+                print_warning("Default account is unavailable or excluded!")
+        for i in range(len(accounts)):
             if i == 0:
                 print(
-                    f"{i + 1}) {self.accounts[i].account_number} "
-                    f"{self.accounts[i].nickname} (default)"
+                    f"{i + 1}) {accounts[i].account_number} "
+                    f"{accounts[i].nickname} (default)"
                 )
             else:
-                print(
-                    f"{i + 1}) {self.accounts[i].account_number} {self.accounts[i].nickname}"
-                )
+                print(f"{i + 1}) {accounts[i].account_number} {accounts[i].nickname}")
         choice = 0
-        while choice not in range(1, len(self.accounts) + 1):
+        while choice not in range(1, len(accounts) + 1):
             try:
                 raw = input("Please choose an account: ")
                 choice = int(raw)
             except ValueError:
-                return self.accounts[0]
-        return self.accounts[choice - 1]
+                return accounts[0]
+        return accounts[choice - 1]
 
 
 T = TypeVar("T")
@@ -222,7 +232,7 @@ async def gather(*awaitables: Awaitable[T]) -> tuple[T, ...]:
     return tuple(results)
 
 
-def volfmt(n: int | float) -> str:
+def volfmt(n: float) -> str:
     if n >= 1e9:
         return f"{n / 1e9:.1f}B"
     if n >= 1e6:
