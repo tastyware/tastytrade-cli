@@ -1,8 +1,8 @@
-import asyncio
 from datetime import datetime
 from decimal import Decimal
 from typing import Annotated
 
+from anyio import create_task_group, gather
 from rich.console import Console
 from rich.table import Table
 from tastytrade import DXLinkStreamer
@@ -16,16 +16,9 @@ from tastytrade.instruments import (
     NestedOptionChain,
     NestedOptionChainExpiration,
 )
-from tastytrade.instruments import (
-    Option as TastytradeOption,
-)
+from tastytrade.instruments import Option as TastytradeOption
 from tastytrade.market_data import get_market_data_by_type
-from tastytrade.order import (
-    InstrumentType,
-    LimitOrder,
-    OrderAction,
-    OrderTimeInForce,
-)
+from tastytrade.order import InstrumentType, LimitOrder, OrderAction, OrderTimeInForce
 from tastytrade.utils import TastytradeError, get_tasty_monthly
 from typer import Option
 from yaspin import yaspin
@@ -35,7 +28,6 @@ from ttcli.utils import (
     AsyncTyper,
     RenewableSession,
     conditional_color,
-    gather,
     get_confirmation,
     is_monthly,
     listen_events,
@@ -1005,26 +997,19 @@ async def chain(
 
     with yaspin(color="green", text="Fetching quotes..."):
         async with DXLinkStreamer(sesh) as streamer:
-            greeks_task = asyncio.create_task(listen_events(dxfeeds, Greeks, streamer))
-            quote_task = asyncio.create_task(listen_events(dxfeeds, Quote, streamer))
-            tasks = [greeks_task, quote_task]
-            if show_oi:
-                summary_task = asyncio.create_task(
-                    listen_events(dxfeeds, Summary, streamer)
-                )
-                tasks.append(summary_task)
-            if show_volume:
-                trade_task = asyncio.create_task(
-                    listen_events(dxfeeds, Trade, streamer)
-                )
-                tasks.append(trade_task)
-            await asyncio.gather(*tasks)  # wait for all tasks
-            greeks_dict = greeks_task.result()
-            quote_dict = quote_task.result()
-            if show_oi:
-                summary_dict = summary_task.result()  # type: ignore
-            if show_volume:
-                trade_dict = trade_task.result()  # type: ignore
+            async with create_task_group() as tg:
+                _greeks = tg.start_soon(listen_events, dxfeeds, Greeks, streamer)
+                _quotes = tg.start_soon(listen_events, dxfeeds, Quote, streamer)
+                if show_oi:
+                    _summaries = tg.start_soon(
+                        listen_events, dxfeeds, Summary, streamer
+                    )
+                if show_volume:
+                    _trades = tg.start_soon(listen_events, dxfeeds, Trade, streamer)
+            greeks_dict = _greeks.return_value
+            quote_dict = _quotes.return_value
+            summary_dict = _summaries.return_value if show_oi else {}
+            trade_dict = _trades.return_value if show_volume else {}
 
     for i, strike in enumerate(all_strikes):
         put = quote_dict[strike.put_streamer_symbol]

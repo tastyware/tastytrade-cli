@@ -1,4 +1,3 @@
-import asyncio
 from collections import defaultdict
 from collections.abc import Iterable
 from datetime import datetime
@@ -6,6 +5,7 @@ from decimal import ROUND_DOWN, Decimal, InvalidOperation
 from itertools import islice
 from typing import Annotated, Any
 
+from anyio import Semaphore, gather
 from rich.console import Console
 from rich.table import Table
 from tastytrade.instruments import Equity, FutureMonthCode, FutureProduct
@@ -52,18 +52,16 @@ def batched(iterable: Iterable[Any], n: int):
 async def _get_index_market_data(
     sesh: RenewableSession, symbols: list[str]
 ) -> tuple[dict[str, MarketMetricInfo], dict[str, MarketData]]:
-    limiter = asyncio.Semaphore(2)
+    limiter = Semaphore(2)
 
     async def fetch_batch(batch: list[str]):
         async with limiter:
-            return await asyncio.gather(
+            return await gather(
                 get_market_metrics(sesh, batch),
                 get_market_data_by_type(sesh, equities=batch),
             )
 
-    results = await asyncio.gather(
-        *[fetch_batch(batch) for batch in batched(symbols, 100)]
-    )
+    results = await gather(*[fetch_batch(batch) for batch in batched(symbols, 100)])
     metrics = {m.symbol: m for batch, _ in results for m in batch}
     quotes = {q.symbol: q for _, batch in results for q in batch}
     return metrics, quotes
@@ -123,7 +121,7 @@ async def index(name: str):
     sesh = await RenewableSession()
     acc = sesh.get_account()
     with yaspin(color="green", text="Fetching watchlist and account..."):
-        wl, balances, positions = await asyncio.gather(
+        wl, balances, positions = await gather(
             PrivateWatchlist.get(sesh, name),
             acc.get_balances(sesh),
             acc.get_positions(sesh),
@@ -223,7 +221,7 @@ async def index(name: str):
         return
     buy_symbols = [s for s in symbols if purchases[s] > ZERO]
     with yaspin(color="green", text="Fetching equities..."):
-        equity_batches = await asyncio.gather(
+        equity_batches = await gather(
             *[
                 Equity.get(sesh, batch, page_offset=None)
                 for batch in batched(buy_symbols, 100)
@@ -237,7 +235,7 @@ async def index(name: str):
     ):
         print_error(f"Symbol {invalid} is not valid for fractional trades!")
         return
-    limiter = asyncio.Semaphore(16)
+    limiter = Semaphore(16)
 
     async def place_order(symbol: str, dry_run: bool = True):
         equity = equities[symbol]
@@ -258,14 +256,14 @@ async def index(name: str):
                 return Decimal(0)
 
     with yaspin(color="green", text="Validating orders..."):
-        results = await asyncio.gather(*(place_order(s) for s in buy_symbols))
+        results = await gather(*(place_order(s) for s in buy_symbols))
     total_fees = sum(results)
     console.print("Orders validated successfully.")
     console.print(f"Estimated fees: ${total_fees:.2f}")
     if not get_confirmation("Place orders? y/N ", default=False):
         return
     with yaspin(color="green", text="Placing orders..."):
-        await asyncio.gather(*(place_order(s, dry_run=False) for s in buy_symbols))
+        await gather(*(place_order(s, dry_run=False) for s in buy_symbols))
 
 
 @watchlist.command(help="Show prices and metrics for symbols in a public watchlist.")

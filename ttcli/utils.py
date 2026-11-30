@@ -1,17 +1,16 @@
-import asyncio
 import inspect
 import json
 import os
 import pickle
 from collections import defaultdict
-from collections.abc import Awaitable, Callable
+from collections.abc import Callable
 from configparser import ConfigParser
 from datetime import date
 from decimal import Decimal
 from functools import partial, wraps
-from typing import Any, Self, TypeVar
+from typing import Any, Self
 
-from anyio import create_task_group, move_on_after
+from anyio import move_on_after, run
 from rich import print as rich_print
 from tastytrade import Account, DXLinkStreamer, Session
 from tastytrade.instruments import TickSize
@@ -97,7 +96,7 @@ class AsyncTyper(Typer):
 
             @wraps(func)
             def runner(*args: Any, **kwargs: Any) -> Any:
-                return asyncio.run(func(*args, **kwargs))
+                return run(partial(func, *args, **kwargs))
 
             decorator(runner)
         else:
@@ -205,27 +204,6 @@ class RenewableSession(Session):
             except ValueError:
                 return accounts[0]
         return accounts[choice - 1]
-
-
-T = TypeVar("T")
-
-
-async def gather(*awaitables: Awaitable[T]) -> tuple[T, ...]:
-    """
-    anyio-compatible implementation of asyncio.gather that runs tasks in a task group
-    and collects the results.
-    """
-    if not awaitables:
-        return ()
-    results: list[Any] = [None] * len(awaitables)
-
-    async def runner(awaitable: Awaitable[Any], i: int) -> None:
-        results[i] = await awaitable
-
-    async with create_task_group() as tg:
-        for i, awaitable in enumerate(awaitables):
-            tg.start_soon(runner, awaitable, i)
-    return tuple(results)
 
 
 def volfmt(n: float) -> str:

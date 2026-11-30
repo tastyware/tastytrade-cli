@@ -4,6 +4,7 @@ from decimal import Decimal
 from math import gcd
 from typing import Annotated
 
+from anyio import gather
 from rich.console import Console
 from rich.table import Table
 from tastytrade.market_data import get_market_data_by_type
@@ -18,7 +19,6 @@ from ttcli.utils import (
     RenewableSession,
     conditional_color,
     conditional_quantity,
-    gather,
     get_confirmation,
     print_error,
 )

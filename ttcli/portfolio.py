@@ -3,6 +3,7 @@ from datetime import date, datetime
 from decimal import Decimal
 from typing import Annotated
 
+from anyio import gather
 from rich.console import Console
 from rich.table import Table
 from tastytrade import DXLinkStreamer
@@ -35,7 +36,6 @@ from ttcli.utils import (
     AsyncTyper,
     RenewableSession,
     conditional_color,
-    gather,
     get_confirmation,
     listen_events,
     print_error,
