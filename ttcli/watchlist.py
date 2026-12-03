@@ -11,7 +11,7 @@ from rich.table import Table
 from tastytrade import Account
 from tastytrade.account import CurrentPosition
 from tastytrade.instruments import Equity, FutureMonthCode, FutureProduct
-from tastytrade.market_data import MarketData, get_market_data_by_type
+from tastytrade.market_data import MarketData
 from tastytrade.metrics import MarketMetricInfo, get_market_metrics
 from tastytrade.order import (
     InstrumentType,
@@ -31,6 +31,7 @@ from ttcli.utils import (
     AsyncTyper,
     RenewableSession,
     conditional_color,
+    get_batched_market_data,
     get_confirmation,
     print_error,
     volfmt,
@@ -66,7 +67,7 @@ async def _get_index_market_data(
         async with limiter:
             return await gather(
                 get_market_metrics(sesh, batch),
-                get_market_data_by_type(sesh, equities=batch),
+                get_batched_market_data(sesh, equities=batch),
             )
 
     results = await gather(*[fetch_batch(batch) for batch in batched(symbols, 100)])
@@ -411,21 +412,11 @@ async def public():
         for s in chosen.watchlist_entries
         if s["instrument-type"] == InstrumentType.CRYPTOCURRENCY
     ]
-    all_symbols = (
-        [("future", f) for f in futures]
-        + [("equity", e) for e in equities]
-        + [("crypto", c) for c in cryptos]
-    )
     with yaspin(color="green", text="Fetching metrics..."):
-        data_dict: dict[str, MarketData] = {}
-        for batch in batched(all_symbols, 100):
-            data = await get_market_data_by_type(
-                sesh,
-                cryptocurrencies=[s for t, s in batch if t == "crypto"],
-                equities=[s for t, s in batch if t == "equity"],
-                futures=[s for t, s in batch if t == "future"],
-            )
-            data_dict.update({d.symbol: d for d in data})
+        data = await get_batched_market_data(
+            sesh, cryptocurrencies=cryptos, equities=equities, futures=futures
+        )
+        data_dict = {d.symbol: d for d in data}
         metrics = await get_market_metrics(sesh, list(data_dict.keys()))
         metrics_dict = defaultdict(
             lambda: MarketMetricInfo(
@@ -533,23 +524,15 @@ async def private():
         for s in chosen.watchlist_entries
         if s["instrument-type"] == InstrumentType.INDEX
     ]
-    all_symbols = (
-        [("future", f) for f in futures]
-        + [("equity", e) for e in equities]
-        + [("crypto", c) for c in cryptos]
-        + [("index", i) for i in indices]
-    )
     with yaspin(color="green", text="Fetching metrics..."):
-        data_dict: dict[str, MarketData] = {}
-        for batch in batched(all_symbols, 100):
-            data = await get_market_data_by_type(
-                sesh,
-                cryptocurrencies=[s for t, s in batch if t == "crypto"],
-                equities=[s for t, s in batch if t == "equity"],
-                futures=[s for t, s in batch if t == "future"],
-                indices=[s for t, s in batch if t == "index"],
-            )
-            data_dict.update({d.symbol: d for d in data})
+        data = await get_batched_market_data(
+            sesh,
+            cryptocurrencies=cryptos,
+            equities=equities,
+            futures=futures,
+            indices=indices,
+        )
+        data_dict = {d.symbol: d for d in data}
         metrics = await get_market_metrics(sesh, list(data_dict.keys()))
         metrics_dict = defaultdict(
             lambda: MarketMetricInfo(

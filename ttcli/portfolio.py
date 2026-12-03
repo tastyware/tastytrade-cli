@@ -36,6 +36,7 @@ from ttcli.utils import (
     AsyncTyper,
     RenewableSession,
     conditional_color,
+    get_batched_market_data,
     get_confirmation,
     listen_events,
     print_error,
@@ -138,13 +139,13 @@ async def positions(
                 greeks_dict = await listen_events(greeks_symbols, Greeks, streamer)
     else:
         greeks_dict: dict[str, Greeks | None] = {}
-    data = await get_market_data_by_type(
+    data = await get_batched_market_data(
         sesh,
-        cryptocurrencies=crypto_symbols or None,
+        cryptocurrencies=crypto_symbols,
         equities=equity_symbols,
-        futures=futures_symbols or None,
-        options=options_symbols or None,
-        future_options=future_options_symbols or None,
+        futures=futures_symbols,
+        options=options_symbols,
+        future_options=future_options_symbols,
     )
     data_dict = {d.symbol: d for d in data}
     prev_close = lambda s: data_dict[s].prev_close or ZERO

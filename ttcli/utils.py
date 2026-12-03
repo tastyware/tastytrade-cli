@@ -3,7 +3,7 @@ import json
 import os
 import pickle
 from collections import defaultdict
-from collections.abc import Callable
+from collections.abc import Callable, Iterable
 from configparser import ConfigParser
 from datetime import date
 from decimal import Decimal
@@ -14,6 +14,7 @@ from anyio import move_on_after, run
 from rich import print as rich_print
 from tastytrade import Account, DXLinkStreamer, Session
 from tastytrade.instruments import TickSize
+from tastytrade.market_data import MarketData, get_market_data_by_type
 from tastytrade.order import OrderAction
 from tastytrade.streamer import U
 from typer import Exit, Typer
@@ -24,6 +25,23 @@ ZERO = Decimal(0)
 CONTEXT_SETTINGS = {"help_option_names": ["-h", "--help"]}
 
 config_path = os.path.join(os.path.expanduser("~"), CUSTOM_CONFIG_PATH)
+
+
+async def get_batched_market_data(
+    session: Session, **symbols: Iterable[str] | None
+) -> list[MarketData]:
+    requests = [
+        (kind, symbol)
+        for kind, values in symbols.items()
+        for symbol in dict.fromkeys(values or ())
+    ]
+    data = []
+    for start in range(0, len(requests), 50):
+        batch: dict[str, list[str]] = defaultdict(list)
+        for kind, symbol in requests[start : start + 50]:
+            batch[kind].append(symbol)
+        data.extend(await get_market_data_by_type(session, **batch))
+    return data
 
 
 def print_error(msg: str):

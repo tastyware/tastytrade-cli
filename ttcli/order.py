@@ -7,7 +7,6 @@ from typing import Annotated
 from anyio import gather
 from rich.console import Console
 from rich.table import Table
-from tastytrade.market_data import get_market_data_by_type
 from tastytrade.order import InstrumentType, NewOrder, OrderStatus, PlacedOrder
 from tastytrade.utils import TastytradeError
 from typer import Option
@@ -19,6 +18,7 @@ from ttcli.utils import (
     RenewableSession,
     conditional_color,
     conditional_quantity,
+    get_batched_market_data,
     get_confirmation,
     print_error,
 )
@@ -52,7 +52,7 @@ async def live(
     for o in orders:
         for leg in o.legs:
             instrument_dict[leg.instrument_type].add(leg.symbol)
-    data = await get_market_data_by_type(
+    data = await get_batched_market_data(
         sesh,
         cryptocurrencies=list(instrument_dict[InstrumentType.CRYPTOCURRENCY]) or None,
         equities=list(instrument_dict[InstrumentType.EQUITY]) or None,
