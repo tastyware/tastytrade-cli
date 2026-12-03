@@ -8,10 +8,18 @@ from typing import Annotated, Any
 from anyio import Semaphore, gather
 from rich.console import Console
 from rich.table import Table
+from tastytrade import Account
+from tastytrade.account import CurrentPosition
 from tastytrade.instruments import Equity, FutureMonthCode, FutureProduct
 from tastytrade.market_data import MarketData, get_market_data_by_type
 from tastytrade.metrics import MarketMetricInfo, get_market_metrics
-from tastytrade.order import InstrumentType, NotionalOrder, OrderAction
+from tastytrade.order import (
+    InstrumentType,
+    Leg,
+    MarketOrder,
+    NotionalOrder,
+    OrderAction,
+)
 from tastytrade.utils import TastytradeError, today_in_new_york
 from tastytrade.watchlists import PrivateWatchlist, PublicWatchlist
 from typer import Option
@@ -113,11 +121,80 @@ def _plan_index_purchases(
     return purchases, shares
 
 
+async def _sell_outside_index(
+    sesh: RenewableSession,
+    acc: Account,
+    symbols: set[str],
+    positions: list[CurrentPosition],
+    name: str,
+) -> None:
+    candidates = [
+        p
+        for p in positions
+        if p.instrument_type == InstrumentType.EQUITY
+        and p.symbol not in symbols
+        and p.quantity_direction == "Long"
+        and p.quantity > ZERO
+    ]
+    if not candidates:
+        return
+
+    table = Table(title=f"{name} — Liquidations", header_style="bold")
+    table.add_column("Symbol")
+    table.add_column("Shares Held", justify="right")
+    for position in sorted(candidates, key=lambda p: p.symbol):
+        table.add_row(
+            position.symbol, conditional_color(position.quantity, dollars=False)
+        )
+    console = Console()
+    console.print(table)
+    if not get_confirmation("Validate orders? Y/n ", default=True):
+        return
+    limiter = Semaphore(16)
+
+    async def place_order(position: CurrentPosition, dry_run: bool = True):
+        leg = Leg(
+            instrument_type=InstrumentType.EQUITY,
+            symbol=position.symbol,
+            quantity=position.quantity,
+            action=OrderAction.SELL_TO_CLOSE,
+        )
+
+        order = MarketOrder(legs=[leg])
+        async with limiter:
+            try:
+                response = await acc.place_order(sesh, order, dry_run=dry_run)
+                return (
+                    response.fee_calculation.total_fees
+                    if response.fee_calculation
+                    else Decimal(0)
+                )
+            except TastytradeError as e:
+                print_error(f"Failed to sell {position.symbol} position: {e}")
+                return Decimal(0)
+
+    with yaspin(color="green", text="Validating orders..."):
+        results = await gather(*(place_order(p) for p in candidates))
+    total_fees = sum(results)
+    console.print("Orders validated successfully.")
+    console.print(f"Estimated fees: ${total_fees:.2f}")
+    if not get_confirmation("Liquidate shares? y/N ", default=False):
+        return
+    with yaspin(color="green", text="Placing orders..."):
+        await gather(*(place_order(p, dry_run=False) for p in candidates))
+
+
 @watchlist.command(
-    help="Preview and dry-run cap-weighted equity orders for a private watchlist.",
+    help="Use fractional shares to direct index into a watchlist.",
     no_args_is_help=True,
 )
-async def index(name: str):
+async def index(
+    name: str,
+    sell: Annotated[
+        bool,
+        Option("--sell", help="Sell existing positions no longer in the index first."),
+    ] = False,
+):
     sesh = await RenewableSession()
     acc = sesh.get_account()
     with yaspin(color="green", text="Fetching watchlist and account..."):
@@ -134,6 +211,8 @@ async def index(name: str):
         print_error("Only equities are currently supported!")
         return
     symbols = sorted({e["symbol"] for e in entries})
+    if sell:
+        await _sell_outside_index(sesh, acc, set(symbols), positions, wl.name)
     quantities: dict[str, Decimal] = defaultdict(lambda: ZERO)
     # calculate existing quantities for symbols
     for position in positions:
@@ -189,7 +268,7 @@ async def index(name: str):
     total_cap = sum(market_caps.values(), ZERO)
     current_total = sum(current_values.values(), ZERO)
     invested = sum(purchases.values(), ZERO)
-    title = f"{wl.name} — planned investment"
+    title = f"{wl.name} — Planned Investments"
     table = Table(title=title, header_style="bold")
     table.add_column("Symbol")
     table.add_column("Target %", justify="right")

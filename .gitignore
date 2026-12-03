@@ -1,5 +1,6 @@
 # User-generated items 
 *.png
+build_index.py
 *.ipynb
 
 # Byte-compiled / optimized / DLL files
