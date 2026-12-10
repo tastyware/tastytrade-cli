@@ -1,3 +1,5 @@
+import asyncio
+import math
 import os
 import shutil
 import tempfile
@@ -7,15 +9,28 @@ from typing import Annotated
 
 from pygnuplot.gnuplot import Gnuplot
 from tastytrade import DXLinkStreamer
-from tastytrade.dxfeed import Candle
-from tastytrade.instruments import Cryptocurrency, Future, FutureProduct
+from tastytrade.dxfeed import Candle, Greeks, Summary, Trade
+from tastytrade.instruments import (
+    Cryptocurrency,
+    Future,
+    FutureProduct,
+    NestedOptionChain,
+)
+from tastytrade.metrics import get_market_metrics, get_risk_free_rate
 from tastytrade.utils import NYSE, TZ, now_in_new_york
 from typer import Option
 from yaspin import yaspin
 
-from ttcli.utils import AsyncTyper, RenewableSession, print_error
+from ttcli.gamma import GammaOption, exposure_by_strike, gamma_profile
+from ttcli.utils import (
+    AsyncTyper,
+    RenewableSession,
+    listen_events,
+    print_error,
+    print_warning,
+)
 
-plot = AsyncTyper(help="Plot candle charts for any symbol.", no_args_is_help=True)
+plot = AsyncTyper(help="Plot candle charts and gamma exposure.", no_args_is_help=True)
 fmt = "%Y-%m-%d %H:%M:%S"
 
 
@@ -202,3 +217,183 @@ async def future(
                     break
     candles.sort()
     gnuplot(sesh, future.symbol, candles)
+
+
+def plot_gamma(
+    sesh: RenewableSession,
+    symbol: str,
+    spot: float,
+    options: list[GammaOption],
+    risk_free_rate: float,
+    dividend_yield: float,
+) -> None:
+    """Show exposure by strike and the estimated profile at different prices."""
+    exposures = exposure_by_strike(options, spot)
+    levels = [spot * (0.5 + i / 299) for i in range(300)]
+    profile = gamma_profile(
+        options, levels, now_in_new_york().date(), risk_free_rate, dividend_yield
+    )
+    font = sesh.config.get("plot", "font", fallback="Courier New")
+    font_size = sesh.config.getint("plot", "font-size", fallback=11)
+    with tempfile.TemporaryDirectory() as directory:
+        strike_path = os.path.join(directory, "strikes.dat")
+        profile_path = os.path.join(directory, "profile.dat")
+        with open(strike_path, "w") as file:
+            for strike, (calls, puts) in sorted(exposures.items()):
+                file.write(f"{strike} {calls} {puts} {calls + puts}\n")
+        with open(profile_path, "w") as file:
+            for level, value in zip(levels, profile):
+                file.write(f"{level} {value}\n")
+        gnu = Gnuplot()
+        gnu.set(
+            terminal=f"kittycairo transparent font '{font},{font_size}'",
+            xlabel='"Underlying price / strike"',
+            ylabel='"Estimated exposure ($ per 1% move)"',
+            border="3 lc rgb 'white'",
+            xtics="nomirror textcolor rgb 'white'",
+            ytics="nomirror textcolor rgb 'white'",
+            grid="ytics",
+        )
+        charts = [
+            (
+                "Net gamma exposure by strike",
+                f"'{strike_path}' using 1:4 with boxes title 'Net'",
+            ),
+            (
+                "Gamma exposure by strike: calls and puts",
+                f"'{strike_path}' using 1:2 with impulses title 'Calls', "
+                f"'{strike_path}' using 1:3 with impulses title 'Puts'",
+            ),
+            (
+                "Estimated gamma exposure profile",
+                f"'{profile_path}' using 1:2 with lines title 'Net'",
+            ),
+        ]
+        for title, command in charts:
+            os.system("clear")
+            gnu.set(title=f'"{symbol}: {title}" textcolor rgb "white"')
+            gnu.plot(command)
+            input("Press Enter to continue...")
+        os.system("clear")
+
+
+@plot.command(help="Plot estimated gamma exposure.", no_args_is_help=True)
+async def gamma(
+    symbol: str,
+    dte: Annotated[
+        int,
+        Option(
+            "--dte",
+            "-d",
+            min=0,
+            help="Include expirations up to this many calendar days away.",
+        ),
+    ] = 0,
+    strikes: Annotated[
+        int | None, Option("--strikes", min=1, help="Number of strikes per expiration.")
+    ] = None,
+):
+    if not shutil.which("gnuplot"):
+        print_error("Please install gnuplot to use the plot module.")
+        return
+    symbol = symbol.upper()
+    if symbol.startswith("/"):
+        print_error("Gamma exposure for futures options is not yet supported.")
+        return
+    sesh = await RenewableSession()
+    if strikes is None:
+        strikes = sesh.config.getint("option", "strike-count", fallback=50)
+    if strikes < 1:
+        print_error("The strike count must be positive.")
+        return
+    today = now_in_new_york().date()
+    with yaspin(color="green", text=f"Fetching options for {symbol}..."):
+        chains = await NestedOptionChain.get(sesh, symbol)
+        expirations = [
+            (chain, expiration)
+            for chain in chains
+            for expiration in chain.expirations
+            if 0 <= (expiration.expiration_date - today).days <= dte
+        ]
+        if not expirations:
+            print_error(f"No expirations for {symbol} within {dte} calendar days.")
+            return
+        async with DXLinkStreamer(sesh) as streamer:
+            await streamer.subscribe(Trade, [symbol])
+            try:
+                trade = await asyncio.wait_for(streamer.get_event(Trade), timeout=10)
+            except TimeoutError:
+                print_error(f"No underlying trade received for {symbol}.")
+                return
+            spot = float(trade.price)
+            if not math.isfinite(spot) or spot <= 0:
+                print_error(f"No valid underlying price received for {symbol}.")
+                return
+            selected = []
+            for chain, expiration in expirations:
+                closest = sorted(
+                    expiration.strikes,
+                    key=lambda item: abs(float(item.strike_price) - spot),
+                )[:strikes]
+                selected.extend((chain, expiration, strike) for strike in closest)
+            symbols = list(
+                dict.fromkeys(
+                    s
+                    for _, _, strike in selected
+                    for s in (strike.call_streamer_symbol, strike.put_streamer_symbol)
+                    if s
+                )
+            )
+            if not symbols:
+                print_error("No option symbols found.")
+                return
+            greeks, summaries = await asyncio.gather(
+                listen_events(symbols, Greeks, streamer),
+                listen_events(symbols, Summary, streamer),
+            )
+        risk_free_rate = float(await get_risk_free_rate(sesh))
+        metrics = await get_market_metrics(sesh, [symbol])
+        dividend_yield = float(metrics[0].dividend_yield or 0) if metrics else 0.0
+    options = []
+    missing = 0
+    for chain, expiration, strike in selected:
+        for is_call, feed in (
+            (True, strike.call_streamer_symbol),
+            (False, strike.put_streamer_symbol),
+        ):
+            greek, summary = greeks.get(feed), summaries.get(feed)
+            if (
+                not greek
+                or not summary
+                or greek.gamma is None
+                or greek.volatility is None
+                or summary.open_interest is None
+                or not math.isfinite(float(greek.gamma))
+                or not math.isfinite(float(greek.volatility))
+                or float(greek.volatility) <= 0
+            ):
+                missing += 1
+                continue
+            options.append(
+                GammaOption(
+                    strike=float(strike.strike_price),
+                    expiration=expiration.expiration_date,
+                    gamma=float(greek.gamma),
+                    volatility=float(greek.volatility),
+                    open_interest=int(summary.open_interest),
+                    multiplier=float(chain.shares_per_contract),
+                    is_call=is_call,
+                )
+            )
+    if missing:
+        print_warning(
+            f"Skipped {missing} contracts with missing or invalid market data."
+        )
+    if not options:
+        print_error("No complete option data received.")
+        return
+    print_warning(
+        "Exposure is an estimate: calls are positive and puts negative; "
+        "open interest does not reveal dealer positions."
+    )
+    plot_gamma(sesh, symbol, spot, options, risk_free_rate, dividend_yield)

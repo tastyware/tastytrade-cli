@@ -32,6 +32,15 @@ tt wl (watchlist)      view prices and metrics for symbols in your watchlists
 ```
 For more options, run `tt --help` or `tt <subcommand> --help`.
 
+`tt plot gamma SPX --dte 0` plots estimated gamma exposure for options expiring
+today; `--dte 10` includes expirations within the next 10 calendar days.
+Use `--strikes` to limit strikes per expiration (otherwise the configured
+option strike count is used). Equity and index options are supported; futures
+options are not yet supported. The estimate assumes positive call exposure and
+negative put exposure: open interest does not reveal actual dealer positions.
+The profile uses a Black–Scholes approximation, including an approximate one-day
+time to expiration for 0DTE options.
+
 ## Configuration
 
 Many aspects of the CLI's behavior can be customized using the `ttcli.cfg` file generated upon the first usage of the CLI. The file is located in your OS's home directory followed by the path `.config/ttcli/ttcli.cfg`. If you don't know where that is, you can just run `python -c "from ttcli.utils import config_path; print(config_path)"`.
