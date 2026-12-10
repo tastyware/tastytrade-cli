@@ -529,7 +529,7 @@ wheels = [
 
 [[package]]
 name = "tastytrade"
-version = "13.2.3"
+version = "13.2.4"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "anyio" },
@@ -537,9 +537,9 @@ dependencies = [
     { name = "pandas-market-calendars" },
     { name = "pydantic" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/01/d7/ba19d944f47383838e0b2dcf2365c96120f299d66eb2ab90f5affa0fd68d/tastytrade-13.2.3.tar.gz", hash = "sha256:a95387e3f4825137979300743f01abdd0f2522e05f42783b1100b66e9c1cf3be", size = 153141, upload-time = "2026-08-07T21:13:06.785Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/ad/ce/f233471a3796f3c9eb6c8f15e70d55ac3571ba645d76bab7a02f636b73d8/tastytrade-13.2.4.tar.gz", hash = "sha256:cbce6cd03c460aac2a5df40f7a8a8a1c1a071ecd8f1f1afde365ab84a5dcfeef", size = 154805, upload-time = "2026-12-09T21:22:53.591Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/4f/8d/52b50425e439e5e9dc10ea0243118c89a2cd771b0bdf5393c2d79cbe1405/tastytrade-13.2.3-py3-none-any.whl", hash = "sha256:569932601af6c66725e24967ff557b435d5521eccd297feb8995b11a0a29924a", size = 53321, upload-time = "2026-08-07T21:13:05.471Z" },
+    { url = "https://files.pythonhosted.org/packages/2e/9d/7538df7b038954796fb5ffb43339fffd9a4c5fdcc6b35fae0ac230108446/tastytrade-13.2.4-py3-none-any.whl", hash = "sha256:61508fceae100b36d8191f12fa4a0b02e2d8d2571903e2b9830a199a38cb2bb0", size = 53714, upload-time = "2026-12-09T21:22:52.402Z" },
 ]
 
 [[package]]
@@ -569,7 +569,7 @@ requires-dist = [
     { name = "httpx2", specifier = ">=2.9.1" },
     { name = "py-gnuplot", specifier = ">=1.3" },
     { name = "rich", specifier = ">=13.8.1" },
-    { name = "tastytrade", specifier = ">=13.2.3" },
+    { name = "tastytrade", specifier = ">=13.2.4" },
     { name = "typer", specifier = ">=0.29.3" },
     { name = "yaspin", specifier = ">=3.1.0" },
 ]
