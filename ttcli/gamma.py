@@ -1,8 +1,7 @@
 """Gamma exposure calculations used by the plotting command.
 
 The exposure convention follows the original contribution by Kripta-Studios:
-calls are positive and puts are negative. Open interest does not identify the
-actual positions held by dealers.
+calls are positive and puts are negative.
 """
 
 import math
@@ -24,7 +23,6 @@ class GammaOption:
 def exposure_by_strike(
     options: list[GammaOption], spot: float
 ) -> dict[float, tuple[float, float]]:
-    """Return call and put exposure for a 1% move, in dollars."""
     result: dict[float, tuple[float, float]] = {}
     for option in options:
         calls, puts = result.get(option.strike, (0.0, 0.0))
@@ -46,7 +44,6 @@ def gamma_profile(
     risk_free_rate: float,
     dividend_yield: float = 0.0,
 ) -> list[float]:
-    """Estimate exposure at each spot level using Black–Scholes gamma."""
     result = []
     for spot in levels:
         total = 0.0
