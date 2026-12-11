@@ -71,7 +71,10 @@ def choose_expiration(
             return exps[0]
     exps.sort(key=lambda e: e.expiration_date)
     tasty_monthly = get_tasty_monthly()
-    default = exps[0]
+    default = next(
+        (exp for exp in reversed(exps) if exp.expiration_date == tasty_monthly),
+        exps[0],
+    )
     roots = {
         id(exp): chain.root_symbol for chain in chains for exp in chain.expirations
     }
@@ -80,8 +83,7 @@ def choose_expiration(
         root = f" [{roots[id(exp)]}]" if show_root else ""
         if rates:
             root += f": {rates[exp.expiration_date]['yield']:.2f}%"
-        if exp.expiration_date == tasty_monthly:
-            default = exp
+        if exp is default:
             print(f"{i + 1}) {exp.expiration_date}{root} (default)")
         else:
             print(f"{i + 1}) {exp.expiration_date}{root}")
